@@ -483,7 +483,9 @@ class MCPClient:
             except Exception as exc:
                 if not ready.done():
                     ready.set_exception(exc)
-                raise
+                # The caller receives this failure through ready. Raising it
+                # here would leave a second exception on the discarded task.
+                return
             else:
                 if not ready.done():
                     ready.set_result(None)

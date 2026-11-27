@@ -1,6 +1,7 @@
+import asyncio
 import importlib.metadata
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -152,3 +153,25 @@ async def test_connect_to_server_rejects_unsupported_mcp_major(monkeypatch):
         await client.connect_to_server({"command": "bash"}, "demo_server")
 
     assert client._connection_task is None
+
+
+@pytest.mark.asyncio
+async def test_initial_connect_retry_leaves_no_exception_on_discarded_owner(monkeypatch):
+    client = mcp_client.MCPClient()
+    connect = AsyncMock(side_effect=[ConnectionError("First attempt failed"), None])
+    monkeypatch.setattr(client, "_do_connect", connect)
+    owners = []
+    run_connection = client._run_connection
+
+    async def track_owner(*args):
+        owners.append(asyncio.current_task())
+        await run_connection(*args)
+
+    monkeypatch.setattr(client, "_run_connection", track_owner)
+    try:
+        await client.connect_to_server({"command": "mock"}, "demo_server")
+        assert connect.await_count == 2
+        assert owners[0].exception() is None
+        assert not owners[1].done()
+    finally:
+        await client.cleanup()

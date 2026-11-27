@@ -35,6 +35,7 @@ from astrbot.core.star.filter.permission import (
 from astrbot.core.star.register import star_handler as handler_registration
 from astrbot.core.star.star import StarMetadata
 from astrbot.core.star.star_handler import StarHandlerRegistry
+from astrbot.core.utils.shared_preferences import SharedPreferences
 
 
 @pytest.fixture
@@ -512,6 +513,56 @@ async def test_restart_cleans_only_target_group_cache(restart, entry):
     assert target in cache.raw_records
     await core.after_message_sent(restart.event)
     assert target not in cache.raw_records
+    assert list(cache.raw_records[other]) == ["other context"]
+
+
+@pytest.mark.asyncio
+async def test_deleting_current_conversation_retires_inflight_group_context(
+    restart, temp_db, monkeypatch
+):
+    """A pending observation cannot repopulate a deleted conversation's buffer."""
+    await temp_db.initialize()
+    preferences = SharedPreferences(temp_db)
+    monkeypatch.setattr(conversation_mgr, "sp", preferences)
+    manager = conversation_mgr.ConversationManager(temp_db)
+    restart.context.conversation_manager = manager
+    restart.context.get_config.return_value = DEFAULT_CONFIG
+    core = CorePlugin(restart.context)
+    cache = core.group_chat_context
+    assert cache is not None
+
+    target = restart.event.unified_msg_origin
+    other = "qq:GroupMessage:another-member_group"
+    restart.event.get_message_type.return_value = MessageType.GROUP_MESSAGE
+    inactive_id = await manager.new_conversation(target, "qq")
+    active_id = await manager.new_conversation(target, "qq")
+    cache.raw_records[target].append("previous observation")
+    cache.raw_records[other].append("other context")
+
+    caption_started = asyncio.Event()
+    finish_caption = asyncio.Event()
+
+    async def format_message(event, config):
+        caption_started.set()
+        await finish_caption.wait()
+        return "late observation"
+
+    monkeypatch.setattr(cache, "_format_message", format_message)
+    pending = asyncio.create_task(cache.handle_message(restart.event))
+    try:
+        await asyncio.wait_for(caption_started.wait(), timeout=5)
+        await manager.delete_conversation(target, inactive_id)
+        assert list(cache.raw_records[target]) == ["previous observation"]
+
+        await manager.delete_conversation(target, active_id)
+        assert await manager.get_curr_conversation_id(target) is None
+        assert await preferences.session_get(target, "sel_conv_id") is None
+    finally:
+        finish_caption.set()
+        await pending
+
+    assert target not in cache.raw_records
+    assert "_group_context_record_id" not in restart.extras
     assert list(cache.raw_records[other]) == ["other context"]
 
 

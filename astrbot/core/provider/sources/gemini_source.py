@@ -715,9 +715,12 @@ class ProviderGoogleGenAI(Provider):
         prompt_tokens = usage_metadata.prompt_token_count or 0
         cached = usage_metadata.cached_content_token_count or 0
         return TokenUsage(
-            input_other=prompt_tokens - cached,
+            input_other=prompt_tokens
+            - cached
+            + (getattr(usage_metadata, "tool_use_prompt_token_count", None) or 0),
             input_cached=cached,
-            output=usage_metadata.candidates_token_count or 0,
+            output=(usage_metadata.candidates_token_count or 0)
+            + (getattr(usage_metadata, "thoughts_token_count", None) or 0),
         )
 
     @staticmethod
@@ -962,6 +965,10 @@ class ProviderGoogleGenAI(Provider):
         llm_response.id = result.response_id
         if result.usage_metadata:
             llm_response.usage = self._extract_usage(result.usage_metadata)
+            # Internal thinking is billed, but its tokens are not replayed as history.
+            llm_response.context_token_usage = llm_response.usage.total - (
+                result.usage_metadata.thoughts_token_count or 0
+            )
         return llm_response
 
     async def _query_stream(
@@ -1021,11 +1028,23 @@ class ProviderGoogleGenAI(Provider):
         accumulated_text = ""
         accumulated_reasoning = ""
         final_response = None
+        tool_response = None
+        stream_usage = None
+        context_token_usage = None
+        finished = False
         # Buffer server-side tool parts until a custom tool call is emitted.
         pending_server_side_parts: list[dict] = []
 
         async with self._conversation_header(conversation_id):
             async for chunk in result:
+                if chunk.usage_metadata is not None:
+                    stream_usage = self._extract_usage(chunk.usage_metadata)
+                    context_token_usage = stream_usage.total - (
+                        getattr(chunk.usage_metadata, "thoughts_token_count", None) or 0
+                    )
+                # Some endpoints send their final usage in a metadata-only frame.
+                if finished:
+                    continue
                 llm_response = LLMResponse("assistant", is_chunk=True)
 
                 if not chunk.candidates:
@@ -1071,10 +1090,9 @@ class ProviderGoogleGenAI(Provider):
                                 llm_response.reasoning_content or ""
                             )
                     llm_response.id = chunk.response_id
-                    if chunk.usage_metadata:
-                        llm_response.usage = self._extract_usage(chunk.usage_metadata)
-                    yield llm_response
-                    return
+                    tool_response = llm_response
+                    finished = True
+                    continue
 
                 pending_server_side_parts.extend(
                     part.model_dump(exclude_none=True, mode="json")
@@ -1111,16 +1129,20 @@ class ProviderGoogleGenAI(Provider):
                             validate_output=False,
                         )
                         final_response.id = chunk.response_id
-                        if chunk.usage_metadata:
-                            final_response.usage = self._extract_usage(
-                                chunk.usage_metadata
-                            )
-                    break
+                    finished = True
+
+        if tool_response is not None:
+            tool_response.usage = stream_usage
+            tool_response.context_token_usage = context_token_usage
+            yield tool_response
+            return
 
         # Yield final complete response with accumulated text
         if not final_response:
             final_response = LLMResponse("assistant", is_chunk=False)
 
+        final_response.usage = stream_usage
+        final_response.context_token_usage = context_token_usage
         # Set the complete accumulated reasoning in the final response
         if accumulated_reasoning:
             final_response.reasoning_content = accumulated_reasoning

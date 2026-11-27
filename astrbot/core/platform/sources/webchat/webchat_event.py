@@ -213,6 +213,14 @@ class WebChatMessageEvent(AstrMessageEvent):
 
     async def send(self, message: MessageChain | None) -> None:
         message_id = self.message_obj.message_id
+        session_id = self.get_extra("view_session_id", self.session_id)
+        reasoning = self._extras.pop("_webchat_pending_reasoning", None)
+        if message is not None and reasoning:
+            await self._send(
+                message_id,
+                MessageChain(type="reasoning").message(reasoning),
+                session_id,
+            )
         follow_up_capture = self.get_extra("_follow_up_captured")
         if message is None and isinstance(follow_up_capture, dict):
             request_id = str(message_id)
@@ -225,7 +233,7 @@ class WebChatMessageEvent(AstrMessageEvent):
                     "message_id": message_id,
                 },
             )
-        await WebChatMessageEvent._send(message_id, message, session_id=self.session_id)
+        await WebChatMessageEvent._send(message_id, message, session_id=session_id)
         await super().send(message if message is not None else MessageChain([]))
 
     async def send_typing(self) -> None:

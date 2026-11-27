@@ -1176,6 +1176,7 @@ class ChatService:
                             },
                         }
                 elif msg_type == "error":
+                    run.status = "failed"
                     error = (
                         result_text
                         if isinstance(result_text, dict)
@@ -1229,7 +1230,8 @@ class ChatService:
                             },
                         )
                 if msg_type == "end":
-                    run.status = "completed"
+                    if run.status != "failed":
+                        run.status = "completed"
                     break
         except asyncio.CancelledError:
             run.status = "stopped"

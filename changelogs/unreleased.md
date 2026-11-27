@@ -2,6 +2,8 @@
 
 - QQ Official: failed image uploads no longer log base64 payloads, avoiding dashboard freezes from oversized log entries. Retry attempts decrease from five to three, with one summary warning.
 
+- 语音发送保留 MP3 格式，避免长音频转成 WAV 后触及平台消息大小上限。Satori 和 WebChat 根据实际音频格式设置媒体类型和文件扩展名。
+
 - Session waiters now wake their timeout task immediately when completed early, avoiding stale asyncio tasks for the remainder of the configured timeout.
 
 - 「插件 → 管理行为 → 函数工具」现在只列出插件工具。Agent 运行时工具由配置文件的 AI 功能设置控制，MCP 工具可在「插件 → MCP」查看。

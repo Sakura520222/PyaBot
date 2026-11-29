@@ -6,7 +6,7 @@ from typing import TypeVar, cast
 T = TypeVar("T")
 
 
-async def iterate_in_task(
+async def iterate_in_task[T](
     generator: AsyncGenerator[T, None],
 ) -> AsyncGenerator[T, None]:
     """Advance and close a generator in one task, only when a caller requests it.

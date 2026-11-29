@@ -1071,9 +1071,7 @@ class ProviderGoogleGenAI(Provider):
             pending_server_side_parts.extend(
                 part.model_dump(exclude_none=True, mode="json")
                 for part in chunk_parts
-                if any(
-                    getattr(part, attr, None) for attr in _SERVER_SIDE_PART_ATTRS
-                )
+                if any(getattr(part, attr, None) for attr in _SERVER_SIDE_PART_ATTRS)
             )
             _f = False
 
@@ -1086,9 +1084,7 @@ class ProviderGoogleGenAI(Provider):
             if chunk.text:
                 _f = True
                 accumulated_text += chunk.text
-                llm_response.result_chain = MessageChain(
-                    chain=[Comp.Plain(chunk.text)]
-                )
+                llm_response.result_chain = MessageChain(chain=[Comp.Plain(chunk.text)])
             if _f:
                 yield llm_response
 

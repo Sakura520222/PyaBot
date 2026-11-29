@@ -5,7 +5,7 @@ import logging
 import random
 import re
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import aclosing
 from typing import Literal, cast
 
 import httpx
@@ -122,8 +122,6 @@ class ProviderGoogleGenAI(Provider):
             self.api_base = self.api_base[:-1]
 
         self._http_client: httpx.AsyncClient | None = None
-        self._stale_http_clients: list[httpx.AsyncClient] = []
-        self._request_lock = asyncio.Lock()
         self._init_client()
         self.set_model(provider_config.get("model", "unknown"))
         self._init_safety_settings()
@@ -150,13 +148,10 @@ class ProviderGoogleGenAI(Provider):
         else:
             async_client_kwargs["trust_env"] = True
 
-        # Track the previous client so it can be closed in terminate() instead
-        # of leaking when _init_client is called again (e.g. via set_key).
-        # Only the most recent stale client is kept to avoid unbounded growth.
-        if self._http_client is not None:
-            self._stale_http_clients = [self._http_client]
-
-        self._http_client = httpx.AsyncClient(**async_client_kwargs)
+        # API key rotation rebuilds the SDK client, but its transport settings
+        # remain unchanged and the existing connection pool can be reused.
+        if self._http_client is None:
+            self._http_client = httpx.AsyncClient(**async_client_kwargs)
         http_options.httpx_async_client = self._http_client
 
         self.client = genai.Client(
@@ -167,41 +162,6 @@ class ProviderGoogleGenAI(Provider):
         headers = self.client._api_client._http_options.headers
         headers["user-agent"] = self.request_headers["User-Agent"]
         headers.pop("User-Agent", None)
-
-    @asynccontextmanager
-    async def _conversation_header(self, conversation_id: str | None):
-        """Temporarily attach a conversation ID to a Gemini HTTP request.
-
-        Args:
-            conversation_id: AstrBot conversation ID to associate with the request.
-
-        Yields:
-            Control while the request is using the temporary header.
-        """
-        http_options = getattr(getattr(self, "client", None), "_api_client", None)
-        http_options = getattr(http_options, "_http_options", None)
-        headers = getattr(http_options, "headers", None)
-        conversation_headers = build_conversation_headers(conversation_id)
-        if not isinstance(headers, dict) or not conversation_headers:
-            yield
-            return
-
-        request_lock = getattr(self, "_request_lock", None)
-        if request_lock is None:
-            request_lock = asyncio.Lock()
-            self._request_lock = request_lock
-        header_name, header_value = next(iter(conversation_headers.items()))
-        missing = object()
-        async with request_lock:
-            previous_value = headers.get(header_name, missing)
-            headers[header_name] = header_value
-            try:
-                yield
-            finally:
-                if previous_value is missing:
-                    headers.pop(header_name, None)
-                else:
-                    headers[header_name] = previous_value
 
     def _init_safety_settings(self) -> None:
         """初始化安全设置"""
@@ -216,13 +176,16 @@ class ProviderGoogleGenAI(Provider):
             and threshold_str in self.THRESHOLD_MAPPING
         ]
 
-    async def _handle_api_error(self, e: APIError, keys: list[str]) -> bool:
+    async def _handle_api_error(
+        self, e: APIError, keys: list[str], failed_key: str
+    ) -> bool:
         """处理API错误，返回是否需要重试"""
         if e.message is None:
             e.message = ""
 
         if e.code == 429 or "API key not valid" in e.message:
-            keys.remove(self.chosen_api_key)
+            if failed_key in keys:
+                keys.remove(failed_key)
             if len(keys) > 0:
                 self.set_key(random.choice(keys))
                 logger.warning(
@@ -252,6 +215,7 @@ class ProviderGoogleGenAI(Provider):
         tool_choice: Literal["auto", "required"] = "auto",
         system_instruction: str | None = None,
         modalities: list[str] | None = None,
+        conversation_id: str | None = None,
     ) -> types.GenerateContentConfig:
         """Build the shared generation config for regular and streaming requests.
 
@@ -261,6 +225,7 @@ class ProviderGoogleGenAI(Provider):
             tool_choice: Whether function calling is automatic or required.
             system_instruction: System prompt for the request.
             modalities: Requested response modalities.
+            conversation_id: Conversation ID sent through request-scoped headers.
 
         Returns:
             SDK config with explicit generation parameters and adapter settings.
@@ -449,8 +414,12 @@ class ProviderGoogleGenAI(Provider):
                     continue
                 break
 
+        conversation_headers = build_conversation_headers(conversation_id)
         return types.GenerateContentConfig(
             **generation_config,
+            http_options=types.HttpOptions(headers=conversation_headers)
+            if conversation_headers
+            else None,
             system_instruction=system_instruction,
             response_modalities=modalities,
             tools=cast(types.ToolListUnion | None, tool_list),
@@ -871,8 +840,10 @@ class ProviderGoogleGenAI(Provider):
         *,
         request_max_retries: int | None = None,
         conversation_id: str | None = None,
+        client=None,
     ) -> LLMResponse:
         """非流式请求 Gemini API"""
+        client = client if client is not None else self.client
         system_instruction = next(
             (msg["content"] for msg in payloads["messages"] if msg["role"] == "system"),
             None,
@@ -896,17 +867,17 @@ class ProviderGoogleGenAI(Provider):
                     payloads.get("tool_choice", "auto"),
                     system_instruction,
                     modalities,
+                    conversation_id,
                 )
-                async with self._conversation_header(conversation_id):
-                    result = await retry_provider_request(
-                        "Gemini",
-                        lambda: self.client.models.generate_content(
-                            model=model,
-                            contents=cast(types.ContentListUnion, conversation),
-                            config=config,
-                        ),
-                        max_attempts=request_max_retries,
-                    )
+                result = await retry_provider_request(
+                    "Gemini",
+                    lambda: client.models.generate_content(
+                        model=model,
+                        contents=cast(types.ContentListUnion, conversation),
+                        config=config,
+                    ),
+                    max_attempts=request_max_retries,
+                )
                 logger.debug(f"genai result: {result}")
 
                 if not result.candidates:
@@ -978,8 +949,10 @@ class ProviderGoogleGenAI(Provider):
         *,
         request_max_retries: int | None = None,
         conversation_id: str | None = None,
+        client=None,
     ) -> AsyncGenerator[LLMResponse, None]:
         """流式请求 Gemini API"""
+        client = client if client is not None else self.client
         system_instruction = next(
             (msg["content"] for msg in payloads["messages"] if msg["role"] == "system"),
             None,
@@ -995,17 +968,17 @@ class ProviderGoogleGenAI(Provider):
                     tools,
                     payloads.get("tool_choice", "auto"),
                     system_instruction,
+                    conversation_id=conversation_id,
                 )
-                async with self._conversation_header(conversation_id):
-                    result = await retry_provider_request(
-                        "Gemini",
-                        lambda: self.client.models.generate_content_stream(
-                            model=model,
-                            contents=cast(types.ContentListUnion, conversation),
-                            config=config,
-                        ),
-                        max_attempts=request_max_retries,
-                    )
+                result = await retry_provider_request(
+                    "Gemini",
+                    lambda: client.models.generate_content_stream(
+                        model=model,
+                        contents=cast(types.ContentListUnion, conversation),
+                        config=config,
+                    ),
+                    max_attempts=request_max_retries,
+                )
                 break
             except APIError as e:
                 if e.message is None:
@@ -1035,101 +1008,100 @@ class ProviderGoogleGenAI(Provider):
         # Buffer server-side tool parts until a custom tool call is emitted.
         pending_server_side_parts: list[dict] = []
 
-        async with self._conversation_header(conversation_id):
-            async for chunk in result:
-                if chunk.usage_metadata is not None:
-                    stream_usage = self._extract_usage(chunk.usage_metadata)
-                    context_token_usage = stream_usage.total - (
-                        getattr(chunk.usage_metadata, "thoughts_token_count", None) or 0
-                    )
-                # Some endpoints send their final usage in a metadata-only frame.
-                if finished:
-                    continue
-                llm_response = LLMResponse("assistant", is_chunk=True)
+        async for chunk in result:
+            if chunk.usage_metadata is not None:
+                stream_usage = self._extract_usage(chunk.usage_metadata)
+                context_token_usage = stream_usage.total - (
+                    getattr(chunk.usage_metadata, "thoughts_token_count", None) or 0
+                )
+            # Some endpoints send their final usage in a metadata-only frame.
+            if finished:
+                continue
+            llm_response = LLMResponse("assistant", is_chunk=True)
 
-                if not chunk.candidates:
-                    logger.warning(f"Gemini stream chunk has empty candidates: {chunk}")
-                    continue
-                if not chunk.candidates[0].content:
-                    logger.warning(f"Gemini stream chunk has empty content: {chunk}")
-                    continue
+            if not chunk.candidates:
+                logger.warning(f"Gemini stream chunk has empty candidates: {chunk}")
+                continue
+            if not chunk.candidates[0].content:
+                logger.warning(f"Gemini stream chunk has empty content: {chunk}")
+                continue
 
-                chunk_parts = chunk.candidates[0].content.parts or []
+            chunk_parts = chunk.candidates[0].content.parts or []
 
-                if chunk_parts and any(part.function_call for part in chunk_parts):
-                    llm_response = LLMResponse("assistant", is_chunk=False)
-                    llm_response.raw_completion = chunk
-                    llm_response.result_chain = self._process_content_parts(
+            if chunk_parts and any(part.function_call for part in chunk_parts):
+                llm_response = LLMResponse("assistant", is_chunk=False)
+                llm_response.raw_completion = chunk
+                llm_response.result_chain = self._process_content_parts(
+                    chunk.candidates[0],
+                    llm_response,
+                    validate_output=False,
+                )
+                # Prepend earlier server-side parts so replay keeps response order.
+                if pending_server_side_parts and llm_response.tools_call_ids:
+                    google_extra = llm_response.tools_call_extra_content.setdefault(
+                        llm_response.tools_call_ids[0], {}
+                    ).setdefault("google", {})
+                    google_extra["server_parts"] = [
+                        *pending_server_side_parts,
+                        *(google_extra.get("server_parts") or []),
+                    ]
+                # This response replaces the whole turn in conversation
+                # history, so keep the narration and reasoning that were
+                # already streamed before the tool call. Dropping them made
+                # the user-visible text missing from history.
+                if accumulated_text or accumulated_reasoning:
+                    parts = list(llm_response.result_chain.chain or [])
+                    if accumulated_text:
+                        parts.insert(0, Comp.Plain(accumulated_text))
+                        llm_response.result_chain = MessageChain(chain=parts)
+                    if accumulated_reasoning:
+                        # _process_content_parts already stored the reasoning
+                        # that came with the tool-call chunk itself, so append
+                        # to it instead of overwriting that part.
+                        llm_response.reasoning_content = accumulated_reasoning + (
+                            llm_response.reasoning_content or ""
+                        )
+                llm_response.id = chunk.response_id
+                tool_response = llm_response
+                finished = True
+                continue
+
+            pending_server_side_parts.extend(
+                part.model_dump(exclude_none=True, mode="json")
+                for part in chunk_parts
+                if any(
+                    getattr(part, attr, None) for attr in _SERVER_SIDE_PART_ATTRS
+                )
+            )
+            _f = False
+
+            # 提取 reasoning content
+            reasoning = self._extract_reasoning_content(chunk.candidates[0])
+            if reasoning:
+                _f = True
+                accumulated_reasoning += reasoning
+                llm_response.reasoning_content = reasoning
+            if chunk.text:
+                _f = True
+                accumulated_text += chunk.text
+                llm_response.result_chain = MessageChain(
+                    chain=[Comp.Plain(chunk.text)]
+                )
+            if _f:
+                yield llm_response
+
+            if chunk.candidates[0].finish_reason:
+                # Process the final chunk for potential tool calls or other content
+                if chunk.candidates[0].content.parts:
+                    final_response = LLMResponse("assistant", is_chunk=False)
+                    final_response.raw_completion = chunk
+                    final_response.result_chain = self._process_content_parts(
                         chunk.candidates[0],
-                        llm_response,
+                        final_response,
                         validate_output=False,
                     )
-                    # Prepend earlier server-side parts so replay keeps response order.
-                    if pending_server_side_parts and llm_response.tools_call_ids:
-                        google_extra = llm_response.tools_call_extra_content.setdefault(
-                            llm_response.tools_call_ids[0], {}
-                        ).setdefault("google", {})
-                        google_extra["server_parts"] = [
-                            *pending_server_side_parts,
-                            *(google_extra.get("server_parts") or []),
-                        ]
-                    # This response replaces the whole turn in conversation
-                    # history, so keep the narration and reasoning that were
-                    # already streamed before the tool call. Dropping them made
-                    # the user-visible text missing from history.
-                    if accumulated_text or accumulated_reasoning:
-                        parts = list(llm_response.result_chain.chain or [])
-                        if accumulated_text:
-                            parts.insert(0, Comp.Plain(accumulated_text))
-                            llm_response.result_chain = MessageChain(chain=parts)
-                        if accumulated_reasoning:
-                            # _process_content_parts already stored the reasoning
-                            # that came with the tool-call chunk itself, so append
-                            # to it instead of overwriting that part.
-                            llm_response.reasoning_content = accumulated_reasoning + (
-                                llm_response.reasoning_content or ""
-                            )
-                    llm_response.id = chunk.response_id
-                    tool_response = llm_response
-                    finished = True
-                    continue
-
-                pending_server_side_parts.extend(
-                    part.model_dump(exclude_none=True, mode="json")
-                    for part in chunk_parts
-                    if any(
-                        getattr(part, attr, None) for attr in _SERVER_SIDE_PART_ATTRS
-                    )
-                )
-                _f = False
-
-                # 提取 reasoning content
-                reasoning = self._extract_reasoning_content(chunk.candidates[0])
-                if reasoning:
-                    _f = True
-                    accumulated_reasoning += reasoning
-                    llm_response.reasoning_content = reasoning
-                if chunk.text:
-                    _f = True
-                    accumulated_text += chunk.text
-                    llm_response.result_chain = MessageChain(
-                        chain=[Comp.Plain(chunk.text)]
-                    )
-                if _f:
-                    yield llm_response
-
-                if chunk.candidates[0].finish_reason:
-                    # Process the final chunk for potential tool calls or other content
-                    if chunk.candidates[0].content.parts:
-                        final_response = LLMResponse("assistant", is_chunk=False)
-                        final_response.raw_completion = chunk
-                        final_response.result_chain = self._process_content_parts(
-                            chunk.candidates[0],
-                            final_response,
-                            validate_output=False,
-                        )
-                        final_response.id = chunk.response_id
-                    finished = True
+                    final_response.id = chunk.response_id
+                finished = True
 
         if tool_response is not None:
             tool_response.usage = stream_usage
@@ -1216,6 +1188,10 @@ class ProviderGoogleGenAI(Provider):
         keys = self.api_keys.copy()
 
         for _ in range(retry):
+            # Keep the credential and SDK client paired if another request
+            # rotates the provider while this attempt is in flight.
+            request_key = self.chosen_api_key
+            request_client = self.client
             try:
                 query_kwargs = {}
                 if conversation_id:
@@ -1224,10 +1200,11 @@ class ProviderGoogleGenAI(Provider):
                     payloads,
                     func_tool,
                     request_max_retries=request_max_retries,
+                    client=request_client,
                     **query_kwargs,
                 )
             except APIError as e:
-                if await self._handle_api_error(e, keys):
+                if await self._handle_api_error(e, keys, request_key):
                     continue
                 break
 
@@ -1288,20 +1265,26 @@ class ProviderGoogleGenAI(Provider):
         keys = self.api_keys.copy()
 
         for _ in range(retry):
+            request_key = self.chosen_api_key
+            request_client = self.client
             try:
                 query_kwargs = {}
                 if conversation_id:
                     query_kwargs["conversation_id"] = conversation_id
-                async for response in self._query_stream(
-                    payloads,
-                    func_tool,
-                    request_max_retries=request_max_retries,
-                    **query_kwargs,
-                ):
-                    yield response
+                async with aclosing(
+                    self._query_stream(
+                        payloads,
+                        func_tool,
+                        request_max_retries=request_max_retries,
+                        client=request_client,
+                        **query_kwargs,
+                    )
+                ) as responses:
+                    async for response in responses:
+                        yield response
                 break
             except APIError as e:
-                if await self._handle_api_error(e, keys):
+                if await self._handle_api_error(e, keys, request_key):
                     continue
                 break
 
@@ -1468,9 +1451,5 @@ class ProviderGoogleGenAI(Provider):
                 pass
             self.client = None
 
-        # Close all tracked httpx clients (stale + current).
-        for client in self._stale_http_clients:
-            await self._close_httpx_client(client)
-        self._stale_http_clients.clear()
         await self._close_httpx_client(self._http_client)
         self._http_client = None

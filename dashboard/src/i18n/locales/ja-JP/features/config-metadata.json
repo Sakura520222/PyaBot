@@ -1490,8 +1490,8 @@
         "hint": "外部サービスは、PyaBot が生成したコールバックリンク（ファイルダウンロードリンクなど）を通じて PyaBot バックエンドへアクセスする場合があります。PyaBot はデプロイ環境で外部から到達可能なホストアドレス（ホスト）を自動判定できないため、この設定で外部サービスから PyaBot へアクセスするアドレスを明示的に指定します。例: [http://localhost:6185](http://localhost:6185)、[https://example.com](https://example.com)。"
       },
       "disable_metrics": {
-        "description": "匿名利用統計を無効化",
-        "hint": "この設定を有効にすると、PyaBot は匿名の利用統計データをアップロードしません。"
+        "description": "ユーザーエクスペリエンス改善プログラムを無効化",
+        "hint": "オンにすると、PyaBot はユーザーエクスペリエンス改善プログラムに必要な匿名の使用データをアップロードしなくなります。"
       },
       "dashboard": {
         "trust_proxy_headers": {

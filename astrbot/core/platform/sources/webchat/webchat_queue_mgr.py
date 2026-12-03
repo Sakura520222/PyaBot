@@ -201,11 +201,11 @@ class WebChatQueueMgr:
                         continue
                     # Only expose known, actionable failures to the client.
                     error_code = "messageProcessingFailed"
-                    error_message = "Message processing failed. Check the PyaBot logs and try again."
+                    error_message = "Message processing failed. Check the AstrBot logs and try again."
                     if str(e) == "ffmpeg not found":
                         error_code = "ffmpegNotFound"
                         error_message = (
-                            "Audio processing failed: FFmpeg was not found in the PyaBot "
+                            "Audio processing failed: FFmpeg was not found in the AstrBot "
                             "runtime environment. Install FFmpeg and ensure it is in PATH, "
                             "then try again."
                         )

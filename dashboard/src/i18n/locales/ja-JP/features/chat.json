@@ -72,6 +72,7 @@
   },
   "actions": {
     "scrollToBottom": "一番下へ移動",
+    "resizeSidebar": "サイドバーの幅を調整",
     "copy": "コピー",
     "regenerate": "再生成",
     "retry": "再試行",
@@ -95,6 +96,8 @@
     "output": "出力"
   },
   "toolStatus": {
+    "interrupted": "中断（結果不明）",
+    "interruptedDetail": "結果を受け取る前に実行が中断されました（停止・タイムアウト・エラー）。操作が反映されている可能性があるため、再実行の前に確認してください。",
     "done": "完了",
     "running": "実行中"
   },
@@ -285,15 +288,13 @@
     "empty": "ワークベンチビューが登録されていません。対応するプラグインを有効にしてください。",
     "loadError": "ビューを読み込めませんでした。",
     "retry": "再試行",
-
     "title": "ワークベンチ",
     "openView": "ワークベンチで開く",
     "hide": "ワークベンチを閉じる",
     "expand": "ワークベンチを拡大",
     "restore": "パネルサイズを戻す",
     "resize": "ワークベンチの幅を調整",
-    "closeTab": "{title} を閉じる",
-    "resize": "ワークベンチの幅を調整"
+    "closeTab": "{title} を閉じる"
   },
   "executionError": {
     "noModel": {

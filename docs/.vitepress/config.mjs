@@ -478,14 +478,9 @@ export default defineConfig({
                 base: "/docs/dev/plugin-market",
                 collapsed: true,
                 items: [
-                  {
-                    text: "版本列表",
-                    link: "/",
-                  },
-                  {
-                    text: "2026-06-27",
-                    link: "/2026-06-27",
-                  },
+                  { text: "版本列表", link: "/" },
+                  { text: "2026-11-25", link: "/2026-11-25" },
+                  { text: "2026-06-27", link: "/2026-06-27" },
                 ],
               },
               {
@@ -1003,14 +998,9 @@ export default defineConfig({
                 base: "/docs/en/dev/plugin-market",
                 collapsed: true,
                 items: [
-                  {
-                    text: "Versions",
-                    link: "/",
-                  },
-                  {
-                    text: "2026-06-27",
-                    link: "/2026-06-27",
-                  },
+                  { text: "Versions", link: "/" },
+                  { text: "2026-11-25", link: "/2026-11-25" },
+                  { text: "2026-06-27", link: "/2026-06-27" },
                 ],
               },
               {

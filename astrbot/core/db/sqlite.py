@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, delete, desc, func, or_, select, text, update
 
 from astrbot.core.db import BaseDatabase
+from astrbot.core.db.conversation import main_conversation_filter
 from astrbot.core.db.migration.migra_conversation_events import migrate_conversations
 from astrbot.core.db.po import (
     ApiKey,
@@ -173,10 +174,7 @@ class SQLiteDatabase(BaseDatabase):
             )
             await conn.execute(text("PRAGMA journal_mode=WAL"))
             await conn.execute(text("PRAGMA optimize"))
-            # 确保 personas 表有 folder_id、sort_order、skills 列（前向兼容）
-            await self._ensure_persona_folder_columns(conn)
-            await self._ensure_persona_skills_column(conn)
-            await self._ensure_persona_custom_error_message_column(conn)
+            await self._ensure_persona_columns(conn)
             await self._ensure_platform_message_history_event_columns(conn)
             await self._ensure_chatui_project_workspace_columns(conn)
             # The table-level unique constraint already provides an index for UMO
@@ -186,47 +184,25 @@ class SQLiteDatabase(BaseDatabase):
         await migrate_conversations(self.conversation_store)
         self.inited = True
 
-    async def _ensure_persona_folder_columns(self, conn) -> None:
-        """确保 personas 表有 folder_id 和 sort_order 列。
+    async def _ensure_persona_columns(self, conn) -> None:
+        """Ensure legacy personas tables have all expected forward-compatible columns.
 
-        这是为了支持旧版数据库的平滑升级。新版数据库通过 SQLModel
-        的 metadata.create_all 自动创建这些列。
+        Args:
+            conn: Initialization transaction.
         """
         result = await conn.execute(text("PRAGMA table_info(personas)"))
         columns = {row[1] for row in result.fetchall()}
 
-        if "folder_id" not in columns:
-            await conn.execute(
-                text(
-                    "ALTER TABLE personas ADD COLUMN folder_id VARCHAR(36) DEFAULT NULL"
+        for column, ddl in (
+            ("folder_id", "VARCHAR(36) DEFAULT NULL"),
+            ("sort_order", "INTEGER DEFAULT 0"),
+            ("skills", "JSON"),
+            ("custom_error_message", "TEXT"),
+        ):
+            if column not in columns:
+                await conn.execute(
+                    text(f"ALTER TABLE personas ADD COLUMN {column} {ddl}")
                 )
-            )
-        if "sort_order" not in columns:
-            await conn.execute(
-                text("ALTER TABLE personas ADD COLUMN sort_order INTEGER DEFAULT 0")
-            )
-
-    async def _ensure_persona_skills_column(self, conn) -> None:
-        """确保 personas 表有 skills 列。
-
-        这是为了支持旧版数据库的平滑升级。新版数据库通过 SQLModel
-        的 metadata.create_all 自动创建这些列。
-        """
-        result = await conn.execute(text("PRAGMA table_info(personas)"))
-        columns = {row[1] for row in result.fetchall()}
-
-        if "skills" not in columns:
-            await conn.execute(text("ALTER TABLE personas ADD COLUMN skills JSON"))
-
-    async def _ensure_persona_custom_error_message_column(self, conn) -> None:
-        """确保 personas 表有 custom_error_message 列。"""
-        result = await conn.execute(text("PRAGMA table_info(personas)"))
-        columns = {row[1] for row in result.fetchall()}
-
-        if "custom_error_message" not in columns:
-            await conn.execute(
-                text("ALTER TABLE personas ADD COLUMN custom_error_message TEXT")
-            )
 
     async def _ensure_platform_message_history_event_columns(self, conn) -> None:
         """Migrate WebChat associations from legacy markers to event identities.
@@ -234,6 +210,7 @@ class SQLiteDatabase(BaseDatabase):
         Args:
             conn: Initialization transaction.
         """
+        table_columns: dict[str, set[str]] = {}
         for table, old, new in (
             ("platform_message_history", "llm_checkpoint_id", "turn_id"),
             ("webchat_threads", "base_checkpoint_id", "base_event_id"),
@@ -244,6 +221,7 @@ class SQLiteDatabase(BaseDatabase):
                     await conn.execute(text(f"PRAGMA table_info({table})"))
                 ).all()
             }
+            table_columns[table] = columns
             if old in columns and new not in columns:
                 await conn.execute(
                     text(f"ALTER TABLE {table} RENAME COLUMN {old} TO {new}")
@@ -252,19 +230,14 @@ class SQLiteDatabase(BaseDatabase):
                 await conn.execute(
                     text(f"ALTER TABLE {table} ADD COLUMN {new} VARCHAR")
                 )
-        columns = {
-            row[1]
-            for row in (
-                await conn.execute(text("PRAGMA table_info(platform_message_history)"))
-            ).all()
-        }
-        if "is_active" not in columns:
+        pmh_columns = table_columns["platform_message_history"]
+        if "is_active" not in pmh_columns:
             await conn.execute(
                 text(
                     "ALTER TABLE platform_message_history ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1"
                 )
             )
-        if "context_event_id" not in columns:
+        if "context_event_id" not in pmh_columns:
             await conn.execute(
                 text(
                     "ALTER TABLE platform_message_history ADD COLUMN context_event_id VARCHAR"
@@ -426,6 +399,10 @@ class SQLiteDatabase(BaseDatabase):
                 for row in result.all()
             ]
 
+    @deprecated(
+        version="4.30.0",
+        reason="Managed Chat Providers record request usage automatically.",
+    )
     async def insert_provider_stat(
         self,
         *,
@@ -437,7 +414,7 @@ class SQLiteDatabase(BaseDatabase):
         stats: dict | None = None,
         agent_type: str = "internal",
     ) -> ProviderStat:
-        """Insert a provider stat record for a single agent response."""
+        """Insert a legacy provider statistic for an Agent turn."""
         stats = stats or {}
         token_usage = stats.get("token_usage", {})
 
@@ -477,7 +454,7 @@ class SQLiteDatabase(BaseDatabase):
     async def get_conversations(self, user_id=None, platform_id=None):
         async with self.get_db(consistent_read=True) as session:
             session: AsyncSession
-            query = select(ConversationV3)
+            query = select(ConversationV3).where(main_conversation_filter())
 
             if user_id:
                 query = query.where(ConversationV3.umo == user_id)
@@ -494,7 +471,9 @@ class SQLiteDatabase(BaseDatabase):
     async def get_conversation_by_id(self, cid):
         async with self.get_db(consistent_read=True) as session:
             session: AsyncSession
-            query = select(ConversationV3).where(ConversationV3.conversation_id == cid)
+            query = select(ConversationV3).where(
+                ConversationV3.conversation_id == cid, main_conversation_filter()
+            )
             result = await session.execute(query)
             conv = result.scalar_one_or_none()
             return (
@@ -509,6 +488,7 @@ class SQLiteDatabase(BaseDatabase):
             offset = (page - 1) * page_size
             result = await session.execute(
                 select(ConversationV3)
+                .where(main_conversation_filter())
                 .order_by(desc(ConversationV3.created_at))
                 .offset(offset)
                 .limit(page_size),
@@ -530,7 +510,7 @@ class SQLiteDatabase(BaseDatabase):
             session: AsyncSession
             # Build the base query with filters
             base_query = select(ConversationV3)
-            conditions = []
+            conditions = [main_conversation_filter()]
 
             if platform_ids:
                 conditions.append(col(ConversationV3.platform_id).in_(platform_ids))
@@ -599,12 +579,16 @@ class SQLiteDatabase(BaseDatabase):
                 base_query = base_query.where(*conditions)
 
             group_by_session = bool(kwargs.get("group_by_session", False))
+            session_key = col(ConversationV3.umo)
+            if group_by_session and kwargs.get("group_webchat"):
+                session_key = case(
+                    (ConversationV3.platform_id == "webchat", "webchat"),
+                    else_=literal("umo:").concat(session_key),
+                )
 
             # Get total count matching the filters
             count_target = (
-                func.distinct(ConversationV3.umo)
-                if group_by_session
-                else ConversationV3.id
+                func.distinct(session_key) if group_by_session else ConversationV3.id
             )
             count_query = select(func.count(count_target))
             if conditions:
@@ -631,7 +615,7 @@ class SQLiteDatabase(BaseDatabase):
                     "session_tie_breaker"
                 )
                 session_query = select(
-                    ConversationV3.umo,
+                    session_key,
                     session_sort,
                     session_tie_breaker,
                 )
@@ -646,22 +630,22 @@ class SQLiteDatabase(BaseDatabase):
                     else session_tie_breaker.desc
                 )
                 session_rows = await session.execute(
-                    session_query.group_by(ConversationV3.umo)
+                    session_query.group_by(session_key)
                     .order_by(session_order())
                     .order_by(session_tie_order())
                     .offset(offset)
                     .limit(page_size)
                 )
-                session_ids = [row[0] for row in session_rows.all()]
-                if not session_ids:
+                session_keys = [row[0] for row in session_rows.all()]
+                if not session_keys:
                     return [], total
                 session_rank = case(
-                    {session_id: index for index, session_id in enumerate(session_ids)},
-                    value=ConversationV3.umo,
-                    else_=len(session_ids),
+                    {key: index for index, key in enumerate(session_keys)},
+                    value=session_key,
+                    else_=len(session_keys),
                 )
                 result_query = (
-                    base_query.where(col(ConversationV3.umo).in_(session_ids))
+                    base_query.where(session_key.in_(session_keys))
                     .order_by(session_rank)
                     .order_by(order())
                     .order_by(tie_breaker())
@@ -708,6 +692,7 @@ class SQLiteDatabase(BaseDatabase):
         async with self.get_db() as session:
             result = await session.execute(
                 select(ConversationV3.platform_id)
+                .where(main_conversation_filter())
                 .distinct()
                 .order_by(ConversationV3.platform_id)
             )
@@ -740,8 +725,8 @@ class SQLiteDatabase(BaseDatabase):
     async def update_conversation(
         self, cid, title=None, persona_id=None, content=None, token_usage=None
     ):
-        snapshot = await self.conversation_store.read(cid)
-        if snapshot is None:
+        current = await self.get_conversation_by_id(cid)
+        if current is None:
             return None
         changes = {}
         if title is not None:
@@ -758,12 +743,20 @@ class SQLiteDatabase(BaseDatabase):
             cid,
             drafts,
             history=content,
-            expected_head=snapshot.revision.head_seq,
-            expected_leaf=snapshot.revision.leaf_event_id,
+            expected_head=current.revision.head_seq,
+            expected_leaf=current.revision.leaf_event_id,
         )
         return await self.get_conversation_by_id(cid)
 
     async def delete_conversation(self, cid) -> None:
+        async with self.get_db() as session:
+            main_id = await session.scalar(
+                select(ConversationV3.id).where(
+                    ConversationV3.conversation_id == cid, main_conversation_filter()
+                )
+            )
+        if main_id is None:
+            return
         await self.conversation_store.delete(cid=cid)
 
     async def delete_conversations_by_user_id(self, user_id: str) -> None:

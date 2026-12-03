@@ -72,6 +72,7 @@
   },
   "actions": {
     "scrollToBottom": "Scroll to bottom",
+    "resizeSidebar": "Resize sidebar",
     "copy": "Copy",
     "regenerate": "Regenerate",
     "retry": "Retry",
@@ -95,6 +96,8 @@
     "output": "Output"
   },
   "toolStatus": {
+    "interrupted": "Interrupted, result unknown",
+    "interruptedDetail": "Execution was interrupted (stopped, timed out or failed) before a result arrived. The action may have taken effect; check before retrying.",
     "done": "Done",
     "running": "Running"
   },
@@ -285,15 +288,13 @@
     "empty": "No workbench views are registered. Enable a plugin that provides one.",
     "loadError": "Could not load workbench views.",
     "retry": "Retry",
-
     "title": "Workbench",
     "openView": "Open in workbench",
     "hide": "Hide workbench",
     "expand": "Expand workbench",
     "restore": "Restore panel size",
     "resize": "Resize workbench",
-    "closeTab": "Close {title}",
-    "resize": "Resize workbench"
+    "closeTab": "Close {title}"
   },
   "executionError": {
     "noModel": {

@@ -1,4 +1,4 @@
-name: Unit Tests
+name: Tests
 
 on:
   push:
@@ -11,6 +11,7 @@ on:
       - 'docs/**'
       - 'site/**'
       - 'AGENTS.md'
+      - 'CLAUDE.md'
       - '.github/copilot-instructions.md'
       - '.github/workflows/build-docs.yml'
       - 'scripts/build_site.mjs'
@@ -23,6 +24,7 @@ on:
       - 'docs/**'
       - 'site/**'
       - 'AGENTS.md'
+      - 'CLAUDE.md'
       - '.github/copilot-instructions.md'
       - '.github/workflows/build-docs.yml'
       - 'scripts/build_site.mjs'
@@ -34,41 +36,52 @@ env:
   PYTHONIOENCODING: utf-8
 
 concurrency:
-  group: unit_tests-${{ github.ref }}
+  group: tests-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: |
+          uv run ruff format --check .
+          uv run ruff check .
+          uv run scripts/smoke_startup_check.py
+
   unit-tests:
-    name: Run pytest suite (${{ matrix.os }})
+    needs: smoke-test
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
     defaults:
       run:
         # Windows runners default to pwsh; use bash so the same steps and
         # test script work on all three platforms.
         shell: bash
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.0
 
-      - name: Install Linux sandbox dependency
+      - name: Sandbox for Linux
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap
-
-      - name: Enable and verify Linux sandbox execution
-        if: runner.os == 'Linux'
-        run: |
           # Ubuntu's AppArmor policy blocks user-namespace capabilities by default.
           # Allow them on this ephemeral runner so the real sandbox tests can run.
           if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
@@ -76,27 +89,13 @@ jobs:
           fi
           bwrap --unshare-all --ro-bind / / /bin/true
 
-      - name: Verify macOS sandbox dependency
+      - name: Sandbox for macOS
         if: runner.os == 'macOS'
         run: test -x /usr/bin/sandbox-exec
 
-      - name: Run tests
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: |
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            bash ./scripts/run_pytests_ci.sh ./tests --cov=astrbot --cov-report=xml
-          else
-            bash ./scripts/run_pytests_ci.sh ./tests
-          fi
+      - run: bash ./scripts/run_pytests_ci.sh ./tests
 
       - name: Run macOS startup smoke test
         if: runner.os == 'macOS'
         timeout-minutes: 2
         run: uv run --no-sync python scripts/smoke_startup_check.py
-
-      - name: Upload coverage
-        if: runner.os == 'Linux' && github.repository == 'AstrBotDevs/AstrBot'
-        uses: codecov/codecov-action@v7
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}

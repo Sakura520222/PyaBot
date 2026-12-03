@@ -1,9 +1,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import suppress
-from typing import TypeVar, cast
-
-T = TypeVar("T")
+from typing import cast
 
 
 async def iterate_in_task[T](

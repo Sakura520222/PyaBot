@@ -30,8 +30,10 @@ async def test_help_keeps_enabled_commands_and_local_documentation(monkeypatch):
             ]
         ),
     )
+    context = MagicMock()
+    context.get_locale = AsyncMock(return_value="zh-CN")
     event = MagicMock()
-    await help_module.HelpCommand(MagicMock()).help(event)
+    await help_module.HelpCommand(context).help(event)
     result = event.set_result.call_args.args[0]
     text = "".join(component.text for component in result.chain)
     assert "/renamed" in text

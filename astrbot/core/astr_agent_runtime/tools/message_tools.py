@@ -238,7 +238,7 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
             else:
                 return f"error: invalid session: {session}"
 
-        # Security: only AstrBot admins can send messages to other sessions.
+        # Only administrators can send messages to other sessions.
         # Non-admin users are always restricted to their own session.
         # See https://github.com/AstrBotDevs/AstrBot/issues/7822
         if (
@@ -247,7 +247,7 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
         ):
             return (
                 "error: Permission denied. Send message to another session is only allowed for admin users. "
-                "Tell user to add their user ID under `AstrBot WebUI -> Config -> "
+                "Tell user to add their user ID under `PyaBot WebUI -> Config -> "
                 "Access Control -> Administrators -> Administrator IDs` in the "
                 "profile used by this bot if they need this feature. "
                 f"User's ID is: {context.context.event.get_sender_id()}. User's ID can be found by using /sid command."

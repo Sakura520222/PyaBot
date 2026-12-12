@@ -3388,6 +3388,10 @@ async def test_append_tool_result_images_bounds_size_and_keeps_original(
 
     from astrbot.core.agent.tool_image_cache import tool_image_cache
 
+    debug = MagicMock()
+    monkeypatch.setattr(
+        "astrbot.core.agent.runners.tool_loop_agent_runner.logger.debug", debug
+    )
     monkeypatch.setattr(tool_image_cache, "_cache_dir", str(tmp_path))
     buf = BytesIO()
     Image.new("RGB", (2000, 400), "red").save(buf, format="PNG")
@@ -3417,3 +3421,16 @@ async def test_append_tool_result_images_bounds_size_and_keeps_original(
         "original 2000x400" in t and "multiply coordinates by" in t for t in texts
     )
     assert any(bad.file_path in t and "omitted:" in t for t in texts)
+    debug.assert_any_call(
+        "Appended %d of %d cached image(s) to context for LLM review", 1, 2
+    )
+
+    debug.reset_mock()
+    parts.clear()
+    assert await runner.append_tool_result_images([big], content=parts, max_bytes=0) == 0
+    (notice,) = parts
+    assert isinstance(notice, TextPart)
+    assert "omitted: batch size limit reached" in notice.text
+    debug.assert_any_call(
+        "Appended %d of %d cached image(s) to context for LLM review", 0, 1
+    )

@@ -1685,6 +1685,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
 
         output_dir = Path(get_astrbot_temp_path())
         image_parts = []
+        appended_images = 0
         batch_bytes = 0
         limit = (
             self.TOOL_RESULT_IMAGES_MAX_CONTEXT_BYTES
@@ -1753,6 +1754,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     omit_reason = "batch size limit reached"
                 else:
                     batch_bytes += img_bytes
+                    appended_images += 1
                     image_parts.extend(
                         [
                             TextPart(
@@ -1786,7 +1788,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 image_message._turn_continuation = True
                 await self._append_context_messages([image_message])
             logger.debug(
-                f"Appended {len(cached_images)} cached image(s) to context for LLM review"
+                "Appended %d of %d cached image(s) to context for LLM review",
+                appended_images,
+                len(cached_images),
             )
         return batch_bytes
 

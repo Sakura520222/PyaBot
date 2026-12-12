@@ -2530,7 +2530,7 @@ wheels = [
 
 [[package]]
 name = "pyabot"
-version = "4.30.2"
+version = "4.30.4"
 source = { editable = "." }
 dependencies = [
     { name = "aiocqhttp" },
